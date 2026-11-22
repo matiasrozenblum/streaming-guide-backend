@@ -626,7 +626,7 @@ describe('AnalyticsRecapService', () => {
       expect(peaks[0].plays).toBe(9);
     });
 
-    it('nombra el pico en la frase', async () => {
+    it('nombra el pico en la frase, en singular cuando el dia no se repite', async () => {
       withEnoughPlays();
       slotRows = [slot('2026-10-05', 9, 2), slot('2026-10-07', 10, 9)];
 
@@ -634,6 +634,23 @@ describe('AnalyticsRecapService', () => {
         42,
         RecapPeriod.WEEK,
         '2026-10-07',
+      );
+
+      expect(grids.total.peak_label).toBe('el miércoles a la mañana');
+    });
+
+    it('pluraliza el pico cuando el dia se repite en el periodo', async () => {
+      withEnoughPlays();
+      slotRows = [
+        slot('2026-10-07', 10, 5),
+        slot('2026-10-14', 10, 4),
+        slot('2026-10-05', 9, 2),
+      ];
+
+      const { grids } = await service.getRecap(
+        42,
+        RecapPeriod.MONTH,
+        '2026-10-31',
       );
 
       expect(grids.total.peak_label).toBe('los miércoles a la mañana');

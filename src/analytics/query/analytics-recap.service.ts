@@ -78,7 +78,24 @@ const DAYPARTS = [
   { label: 'Noche', from: 19, to: 24 },
 ] as const;
 
-/** Plural, for the sentence under the grid: "los miércoles a la mañana". */
+/**
+ * For the sentence under the grid. Which one is used depends on how many times
+ * that weekday actually repeats in the period, not on the period itself — see
+ * `peakLabel`.
+ *
+ * Both are Monday-first, like the grid and unlike `WEEKDAY_LABELS` below, which
+ * is indexed by Postgres' `dow`.
+ */
+const WEEKDAY_SINGULAR = [
+  'lunes',
+  'martes',
+  'miércoles',
+  'jueves',
+  'viernes',
+  'sábado',
+  'domingo',
+];
+
 const WEEKDAY_PLURAL = [
   'lunes',
   'martes',
@@ -437,7 +454,9 @@ export class AnalyticsRecapService {
       .innerJoin('streamer', 'st', 'st.id = s.streamer_id')
       .where('s.user_id = :userId', { userId })
       .andWhere('s.date BETWEEN :from AND :to', { from, to })
-      .andWhere('s.event_name IN (:...metrics)', { metrics: RECAP_STREAMER_METRICS })
+      .andWhere('s.event_name IN (:...metrics)', {
+        metrics: RECAP_STREAMER_METRICS,
+      })
       .groupBy('s.streamer_id')
       .addGroupBy('st.name')
       .addGroupBy('st.logo_url')
@@ -572,7 +591,9 @@ export class AnalyticsRecapService {
       .innerJoin('streamer', 'st', 'st.id = s.streamer_id')
       .where('s.user_id = :userId', { userId })
       .andWhere('s.date BETWEEN :from AND :to', { from, to })
-      .andWhere('s.event_name IN (:...metrics)', { metrics: RECAP_STREAMER_METRICS })
+      .andWhere('s.event_name IN (:...metrics)', {
+        metrics: RECAP_STREAMER_METRICS,
+      })
       .groupBy('s.date')
       .addGroupBy('s.hour')
       .addGroupBy('s.streamer_id')
@@ -751,6 +772,13 @@ export class AnalyticsRecapService {
    * The weekday and day part with the most plays, as a phrase. Computed from the
    * slots rather than from the grid so a month — whose cells are whole days —
    * still names a day part.
+   *
+   * Singular or plural by how many times that weekday carried plays, because
+   * the plural is a claim about a habit. A week holds one Wednesday, so "los
+   * miércoles" read as a routine the week cannot possibly evidence; a month
+   * usually holds four or five and earns it. Counted rather than switched on
+   * the period, since a month where only one Wednesday was watched is no more
+   * a routine than the week was.
    */
   private peakLabel(slots: SlotRow[]): string | null {
     if (slots.length === 0) return null;
@@ -772,9 +800,20 @@ export class AnalyticsRecapService {
     if (bestKey === null) return null;
 
     const [weekday, part] = bestKey.split(':').map(Number);
-    const day = WEEKDAY_PLURAL[weekday];
     const daypart = DAYPARTS[part].label.toLowerCase();
-    return `los ${day} a la ${daypart}`;
+    const dates = new Set(
+      slots
+        .filter(
+          (slot) =>
+            this.weekdayIndex(slot.date) === weekday &&
+            this.daypartIndex(slot.hour) === part,
+        )
+        .map((slot) => slot.date),
+    );
+
+    return dates.size > 1
+      ? `los ${WEEKDAY_PLURAL[weekday]} a la ${daypart}`
+      : `el ${WEEKDAY_SINGULAR[weekday]} a la ${daypart}`;
   }
 
   private async totals(
