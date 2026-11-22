@@ -17,6 +17,15 @@ y este proyecto utiliza [SemVer](https://semver.org/lang/es/).
 
 ---
 
+## [1.48.1] - 2026-11-22
+
+### Fixed
+
+- **La frase del pico decía "los miércoles" en un resumen de una sola semana.** El plural es una afirmación sobre una costumbre, y una semana tiene un solo miércoles: prometía una rutina que los datos no podían mostrar. Ahora el número lo decide cuántas veces ese día efectivamente tuvo reproducciones, no el período: una semana da "el miércoles a la mañana" y un mes con cuatro miércoles sigue dando "los miércoles a la mañana". Contado y no deducido del período, porque un mes en el que se miró un solo miércoles tampoco es una rutina. El texto sale del backend en `peak_label`, así que el sitio y la placa que comparte la app lo toman de acá: no hay nada que tocar en los clientes.
+
+---
+
+
 ## [1.48.0] - 2026-11-13
 
 ### Added
