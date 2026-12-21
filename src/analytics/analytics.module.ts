@@ -1,3 +1,4 @@
+import { AnalyticsRecapFunnelService } from './query/analytics-recap-funnel.service';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AnalyticsEvent } from './entities/analytics-event.entity';
@@ -63,6 +64,7 @@ import { SentryModule } from '../sentry/sentry.module';
     AnalyticsRollupService,
     AnalyticsAdminService,
     AnalyticsRecapService,
+    AnalyticsRecapFunnelService,
     RecapNotificationService,
   ],
   exports: [AnalyticsRollupService, AnalyticsAdminService],

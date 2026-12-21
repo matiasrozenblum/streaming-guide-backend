@@ -71,6 +71,7 @@ describe('Analytics controller access control', () => {
         {} as never,
         { backfill: jest.fn().mockResolvedValue(3) } as never,
         {} as never,
+        {} as never,
       );
 
     it('rejects an inverted range', async () => {
@@ -96,6 +97,7 @@ describe('Analytics controller access control', () => {
       const c = new AnalyticsAdminController(
         {} as never,
         rollup as never,
+        {} as never,
         {} as never,
       );
 
@@ -138,6 +140,7 @@ describe('Analytics controller access control', () => {
         {} as never,
         {} as never,
         { announce } as never,
+        {} as never,
       );
       return { controller, announce };
     };
