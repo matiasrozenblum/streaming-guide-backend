@@ -3,6 +3,7 @@ import { DataSource } from 'typeorm';
 
 import { Channel } from './channels/channels.entity';
 import { Program } from './programs/programs.entity';
+import { ProgramVisibilityBatch } from './programs/program-visibility-batch.entity';
 import { Schedule } from './schedules/schedules.entity';
 import { Panelist } from './panelists/panelists.entity';
 import { Config as AppConfig } from './config/config.entity';
@@ -24,6 +25,7 @@ export const AppDataSource = new DataSource({
   entities: [
     Channel,
     Program,
+    ProgramVisibilityBatch,
     Schedule,
     Panelist,
     AppConfig,
