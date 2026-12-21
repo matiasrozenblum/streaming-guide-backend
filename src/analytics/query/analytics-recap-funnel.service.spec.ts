@@ -32,6 +32,7 @@ describe('AnalyticsRecapFunnelService', () => {
         { event_name: 'recap_push_open', events: '3', people: '3' },
         { event_name: 'recap_signed_out_view', events: '30', people: '25' },
         { event_name: 'recap_signup_click', events: '2', people: '2' },
+        { event_name: 'recap_signup_complete', events: '1', people: '1' },
       ];
     }
     if (sql.includes("properties->>'outcome'") && sql.includes('AS key')) {
@@ -74,7 +75,11 @@ describe('AnalyticsRecapFunnelService', () => {
   it('maps visits, signed-out, push and period changes', async () => {
     const funnel = await service.getFunnel('2026-12-01', '2026-12-21');
     expect(funnel.visits).toEqual({ events: 40, signed_in: 9, anonymous: 25 });
-    expect(funnel.signed_out).toEqual({ viewed: 25, signup_clicked: 2 });
+    expect(funnel.signed_out).toEqual({
+      viewed: 25,
+      signup_clicked: 2,
+      signup_completed: 1,
+    });
     expect(funnel.push_opened).toBe(3);
     expect(funnel.period_changes).toEqual({ events: 6, people: 4 });
     expect(funnel.retained_since).toBe('2026-11-13');

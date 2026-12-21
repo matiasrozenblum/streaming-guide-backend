@@ -21,7 +21,7 @@ y este proyecto utiliza [SemVer](https://semver.org/lang/es/).
 
 ### Added
 
-- **Embudo de Mi resumen**: `GET /analytics/recap-funnel?from&to&platform` (solo admin). Cuenta personas (la cuenta si hay sesión, el dispositivo si no) que abrieron Mi resumen, tenían resumen, interactuaron, intentaron compartir y compartieron. Cada paso es un subconjunto del anterior. Suma las visitas web a `/mi-resumen` separadas en logueados y anónimos, la página sin sesión y el clic en registrarse, aperturas desde el push, cambios de período y desgloses por estado, resultado, destino de compartir y placa. Se calcula sobre `analytics_event`, así que no llega más atrás de los 90 días de retención; `retained_since` dice desde cuándo hay datos.
+- **Embudo de Mi resumen**: `GET /analytics/recap-funnel?from&to&platform` (solo admin). Cuenta personas (la cuenta si hay sesión, el dispositivo si no) que abrieron Mi resumen, tenían resumen, interactuaron, intentaron compartir y compartieron. Cada paso es un subconjunto del anterior. Suma las visitas web a `/mi-resumen` separadas en logueados y anónimos, la página sin sesión con el inicio y el final del registro, aperturas desde el push, cambios de período y desgloses por estado, resultado, destino de compartir y placa. Se calcula sobre `analytics_event`, así que no llega más atrás de los 90 días de retención; `retained_since` dice desde cuándo hay datos.
 
 ---
 

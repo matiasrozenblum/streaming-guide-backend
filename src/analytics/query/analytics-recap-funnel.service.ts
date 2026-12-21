@@ -23,6 +23,7 @@ export const RECAP_FUNNEL_EVENTS = [
   'recap_push_open',
   'recap_signed_out_view',
   'recap_signup_click',
+  'recap_signup_complete',
 ];
 
 export interface RecapFunnelStep {
@@ -51,7 +52,11 @@ export interface RecapFunnel {
   steps: RecapFunnelStep[];
   /** Web page views of /mi-resumen, split by whether there was a session. */
   visits: { signed_in: number; anonymous: number; events: number };
-  signed_out: { viewed: number; signup_clicked: number };
+  signed_out: {
+    viewed: number;
+    signup_clicked: number;
+    signup_completed: number;
+  };
   push_opened: number;
   period_changes: { events: number; people: number };
   views_by_state: RecapFunnelBreakdown[];
@@ -140,7 +145,8 @@ export class AnalyticsRecapFunnelService {
           SELECT e.event_name, COUNT(*) AS events, COUNT(DISTINCT ${actor}) AS people
           ${scoped}
             AND e.event_name IN ('recap_period_change', 'recap_push_open',
-                                 'recap_signed_out_view', 'recap_signup_click')
+                                 'recap_signed_out_view', 'recap_signup_click',
+                                 'recap_signup_complete')
           GROUP BY 1`),
       this.breakdown(scoped, actor, params, 'recap_view', 'state'),
       this.breakdown(scoped, actor, params, 'recap_share', 'outcome'),
@@ -197,6 +203,7 @@ export class AnalyticsRecapFunnelService {
       signed_out: {
         viewed: Number(total('recap_signed_out_view')?.people ?? 0),
         signup_clicked: Number(total('recap_signup_click')?.people ?? 0),
+        signup_completed: Number(total('recap_signup_complete')?.people ?? 0),
       },
       push_opened: Number(total('recap_push_open')?.people ?? 0),
       period_changes: {
