@@ -11,6 +11,7 @@ import {
   NotFoundException,
   Request,
   UnauthorizedException,
+  ParseIntPipe,
 } from '@nestjs/common';
 import { ProgramsService } from './programs.service';
 import { CreateProgramDto } from './dto/create-program.dto';
@@ -23,6 +24,9 @@ import {
   ApiBearerAuth,
 } from '@nestjs/swagger';
 import { UpdateProgramDto } from './dto/update-program.dto';
+import { BulkUpdateProgramVisibilityDto } from './dto/bulk-update-program-visibility.dto';
+import { RolesGuard } from '../auth/guards/roles.guard';
+import { Roles } from '../auth/roles.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { Panelist } from '../panelists/panelists.entity';
 import { SubscriptionService } from '../users/subscription.service';
@@ -190,6 +194,54 @@ export class ProgramsController {
   })
   create(@Body() createProgramDto: CreateProgramDto): Promise<Program> {
     return this.programsService.create(createProgramDto);
+  }
+
+  // Declarado antes de PATCH :id para que 'visibility' no se tome como un id.
+  @Patch('visibility')
+  @UseGuards(RolesGuard)
+  @Roles('admin')
+  @ApiOperation({
+    summary: 'Show/hide many programs at once (by channel or by program id)',
+    description:
+      'Admin only. Does not propagate to linked programs. Only programs that change are touched; the operation is recorded as a batch that can be reverted.',
+  })
+  @ApiResponse({
+    status: 200,
+    description: '{ batch_id, updated, program_ids }',
+  })
+  @ApiResponse({ status: 404, description: 'Some channel was not found.' })
+  bulkUpdateVisibility(
+    @Request() req: { user?: { id?: number } },
+    @Body() dto: BulkUpdateProgramVisibilityDto,
+  ) {
+    return this.programsService.bulkUpdateVisibility(dto, req.user?.id);
+  }
+
+  @Get('visibility/batches')
+  @UseGuards(RolesGuard)
+  @Roles('admin')
+  @ApiOperation({
+    summary: 'List the latest bulk visibility operations (admin only)',
+  })
+  findVisibilityBatches() {
+    return this.programsService.findVisibilityBatches();
+  }
+
+  @Post('visibility/batches/:batchId/revert')
+  @UseGuards(RolesGuard)
+  @Roles('admin')
+  @ApiOperation({
+    summary: 'Revert a bulk visibility operation (admin only)',
+    description:
+      'Applies the opposite value to the programs of the batch that are still as the batch left them.',
+  })
+  @ApiResponse({ status: 404, description: 'Batch not found.' })
+  @ApiResponse({ status: 409, description: 'Batch already reverted.' })
+  revertVisibilityBatch(
+    @Request() req: { user?: { id?: number } },
+    @Param('batchId', ParseIntPipe) batchId: number,
+  ) {
+    return this.programsService.revertVisibilityBatch(batchId, req.user?.id);
   }
 
   @Patch(':id')
