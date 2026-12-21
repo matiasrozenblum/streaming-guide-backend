@@ -4,6 +4,7 @@ import { ProgramsController } from './programs.controller';
 import { ProgramsService } from './programs.service';
 import { Program } from './programs.entity';
 import { ProgramVisibilityBatch } from './program-visibility-batch.entity';
+import { ProgramVisibilityBatchItem } from './program-visibility-batch-item.entity';
 import { Panelist } from '../panelists/panelists.entity';
 import { Channel } from '../channels/channels.entity';
 import { Schedule } from '../schedules/schedules.entity';
@@ -19,6 +20,7 @@ import { SchedulesModule } from '../schedules/schedules.module';
       Channel,
       Schedule,
       ProgramVisibilityBatch,
+      ProgramVisibilityBatchItem,
     ]),
     RedisModule,
     UsersModule,

@@ -25,6 +25,7 @@ import {
 } from '@nestjs/swagger';
 import { UpdateProgramDto } from './dto/update-program.dto';
 import { BulkUpdateProgramVisibilityDto } from './dto/bulk-update-program-visibility.dto';
+import { RevertVisibilityBatchDto } from './dto/revert-visibility-batch.dto';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/roles.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -231,17 +232,34 @@ export class ProgramsController {
   @UseGuards(RolesGuard)
   @Roles('admin')
   @ApiOperation({
-    summary: 'Revert a bulk visibility operation (admin only)',
+    summary:
+      'Revert a bulk visibility operation, whole or by channel (admin only)',
     description:
-      'Applies the opposite value to the programs of the batch that are still as the batch left them.',
+      'Without channel_ids reverts everything still pending in the batch; with channel_ids only those channels. Only programs still as the batch left them are touched.',
+  })
+  @ApiResponse({
+    status: 200,
+    description: '{ batch_id, updated, program_ids, fully_reverted }',
+  })
+  @ApiResponse({
+    status: 400,
+    description: 'The batch did not change programs of some channel.',
   })
   @ApiResponse({ status: 404, description: 'Batch not found.' })
-  @ApiResponse({ status: 409, description: 'Batch already reverted.' })
+  @ApiResponse({
+    status: 409,
+    description: 'Batch (or those channels) already reverted.',
+  })
   revertVisibilityBatch(
     @Request() req: { user?: { id?: number } },
     @Param('batchId', ParseIntPipe) batchId: number,
+    @Body() dto: RevertVisibilityBatchDto,
   ) {
-    return this.programsService.revertVisibilityBatch(batchId, req.user?.id);
+    return this.programsService.revertVisibilityBatch(
+      batchId,
+      dto?.channel_ids,
+      req.user?.id,
+    );
   }
 
   @Patch(':id')
