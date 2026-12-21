@@ -11,6 +11,7 @@ import {
   NotFoundException,
   Request,
   UnauthorizedException,
+  ParseIntPipe,
 } from '@nestjs/common';
 import { ProgramsService } from './programs.service';
 import { CreateProgramDto } from './dto/create-program.dto';
@@ -202,14 +203,45 @@ export class ProgramsController {
   @ApiOperation({
     summary: 'Show/hide many programs at once (by channel or by program id)',
     description:
-      'Admin only. Does not propagate to linked programs. Returns the IDs that actually changed, to be used to revert the operation.',
+      'Admin only. Does not propagate to linked programs. Only programs that change are touched; the operation is recorded as a batch that can be reverted.',
   })
-  @ApiResponse({ status: 200, description: '{ updated, program_ids }' })
+  @ApiResponse({
+    status: 200,
+    description: '{ batch_id, updated, program_ids }',
+  })
   @ApiResponse({ status: 404, description: 'Some channel was not found.' })
   bulkUpdateVisibility(
+    @Request() req: { user?: { id?: number } },
     @Body() dto: BulkUpdateProgramVisibilityDto,
-  ): Promise<{ updated: number; program_ids: number[] }> {
-    return this.programsService.bulkUpdateVisibility(dto);
+  ) {
+    return this.programsService.bulkUpdateVisibility(dto, req.user?.id);
+  }
+
+  @Get('visibility/batches')
+  @UseGuards(RolesGuard)
+  @Roles('admin')
+  @ApiOperation({
+    summary: 'List the latest bulk visibility operations (admin only)',
+  })
+  findVisibilityBatches() {
+    return this.programsService.findVisibilityBatches();
+  }
+
+  @Post('visibility/batches/:batchId/revert')
+  @UseGuards(RolesGuard)
+  @Roles('admin')
+  @ApiOperation({
+    summary: 'Revert a bulk visibility operation (admin only)',
+    description:
+      'Applies the opposite value to the programs of the batch that are still as the batch left them.',
+  })
+  @ApiResponse({ status: 404, description: 'Batch not found.' })
+  @ApiResponse({ status: 409, description: 'Batch already reverted.' })
+  revertVisibilityBatch(
+    @Request() req: { user?: { id?: number } },
+    @Param('batchId', ParseIntPipe) batchId: number,
+  ) {
+    return this.programsService.revertVisibilityBatch(batchId, req.user?.id);
   }
 
   @Patch(':id')

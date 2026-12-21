@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
   Inject,
@@ -9,6 +10,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { In, Not, Repository } from 'typeorm';
 import { randomUUID } from 'crypto';
 import { Program } from './programs.entity';
+import { ProgramVisibilityBatch } from './program-visibility-batch.entity';
 import { CreateProgramDto } from './dto/create-program.dto';
 import { CreateBulkProgramsDto } from './dto/create-bulk-programs.dto';
 import { UpdateProgramDto } from './dto/update-program.dto';
@@ -38,6 +40,8 @@ export class ProgramsService {
     private channelsRepository: Repository<Channel>,
     @InjectRepository(Schedule)
     private schedulesRepository: Repository<Schedule>,
+    @InjectRepository(ProgramVisibilityBatch)
+    private visibilityBatchRepository: Repository<ProgramVisibilityBatch>,
     private redisService: RedisService,
     private weeklyOverridesService: WeeklyOverridesService,
     @Inject(forwardRef(() => SchedulesService))
@@ -265,12 +269,17 @@ export class ProgramsService {
    * vinculados por `link_group_id`: el alcance es exactamente lo pedido, para que ocultar un
    * canal no vacíe otro que comparte programas.
    *
-   * Devuelve solo los IDs que efectivamente cambiaron (los que ya tenían el valor pedido no se
-   * tocan), que es la lista a usar para revertir la operación.
+   * Solo toca los programas que cambian (los que ya tenían el valor pedido quedan igual) y
+   * deja la operación registrada en `program_visibility_batch` para poder revertirla.
    */
   async bulkUpdateVisibility(
     dto: BulkUpdateProgramVisibilityDto,
-  ): Promise<{ updated: number; program_ids: number[] }> {
+    userId?: number,
+  ): Promise<{
+    batch_id: number | null;
+    updated: number;
+    program_ids: number[];
+  }> {
     const channelIds = dto.channel_ids ?? [];
     const programIds = dto.program_ids ?? [];
 
@@ -305,14 +314,93 @@ export class ProgramsService {
     const ids = toUpdate.map((p) => p.id);
 
     if (ids.length === 0) {
-      return { updated: 0, program_ids: [] };
+      return { batch_id: null, updated: 0, program_ids: [] };
     }
 
-    await this.programsRepository.update(
-      { id: In(ids) },
-      { is_visible: dto.is_visible },
+    const batch = await this.programsRepository.manager.transaction(
+      async (em) => {
+        await em.update(
+          Program,
+          { id: In(ids) },
+          { is_visible: dto.is_visible },
+        );
+        return em.save(
+          em.create(ProgramVisibilityBatch, {
+            is_visible: dto.is_visible,
+            channel_ids: channelIds,
+            program_ids: ids,
+            created_by: userId ?? null,
+          }),
+        );
+      },
     );
 
+    await this.afterVisibilityChange(ids, dto.is_visible);
+
+    return { batch_id: batch.id, updated: ids.length, program_ids: ids };
+  }
+
+  /** Últimas operaciones en bloque, la más nueva primero. */
+  findVisibilityBatches(limit = 20): Promise<ProgramVisibilityBatch[]> {
+    return this.visibilityBatchRepository.find({
+      order: { created_at: 'DESC', id: 'DESC' },
+      take: limit,
+    });
+  }
+
+  /**
+   * Deshace una operación en bloque: aplica el valor contrario a sus programas. Solo toca los
+   * que siguen como los dejó la operación; si alguno se cambió a mano después, se respeta.
+   */
+  async revertVisibilityBatch(
+    batchId: number,
+    userId?: number,
+  ): Promise<{ batch_id: number; updated: number; program_ids: number[] }> {
+    const batch = await this.visibilityBatchRepository.findOne({
+      where: { id: batchId },
+    });
+    if (!batch) {
+      throw new NotFoundException(`Visibility batch ${batchId} not found`);
+    }
+    if (batch.reverted_at) {
+      throw new ConflictException(
+        `Visibility batch ${batchId} was already reverted`,
+      );
+    }
+
+    const restoredValue = !batch.is_visible;
+    const toRevert = batch.program_ids.length
+      ? await this.programsRepository.find({
+          where: { id: In(batch.program_ids), is_visible: batch.is_visible },
+          select: ['id'],
+        })
+      : [];
+    const ids = toRevert.map((p) => p.id);
+
+    await this.programsRepository.manager.transaction(async (em) => {
+      if (ids.length > 0) {
+        await em.update(
+          Program,
+          { id: In(ids) },
+          { is_visible: restoredValue },
+        );
+      }
+      await em.update(
+        ProgramVisibilityBatch,
+        { id: batch.id },
+        { reverted_at: new Date(), reverted_by: userId ?? null },
+      );
+    });
+
+    if (ids.length > 0) {
+      await this.afterVisibilityChange(ids, restoredValue);
+    }
+
+    return { batch_id: batch.id, updated: ids.length, program_ids: ids };
+  }
+
+  /** Mismo tratamiento de cache/front que `update`, para muchos programas a la vez. */
+  private async afterVisibilityChange(ids: number[], isVisible: boolean) {
     await this.redisService.del([
       'schedules:week:complete',
       'programs:all',
@@ -325,11 +413,9 @@ export class ProgramsService {
       eventType: 'programs_visibility_updated',
       entity: 'program',
       entityId: 'bulk',
-      payload: { is_visible: dto.is_visible, program_ids: ids },
+      payload: { is_visible: isVisible, program_ids: ids },
       revalidatePaths: ['/', ...ids.map((id) => `/programs/${id}`)],
     });
-
-    return { updated: ids.length, program_ids: ids };
   }
 
   async update(id: number, updateProgramDto: UpdateProgramDto): Promise<any> {
