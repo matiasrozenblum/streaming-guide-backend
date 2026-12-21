@@ -7,10 +7,11 @@ import {
   forwardRef,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Not, Repository } from 'typeorm';
+import { In, IsNull, Not, Repository } from 'typeorm';
 import { randomUUID } from 'crypto';
 import { Program } from './programs.entity';
 import { ProgramVisibilityBatch } from './program-visibility-batch.entity';
+import { ProgramVisibilityBatchItem } from './program-visibility-batch-item.entity';
 import { CreateProgramDto } from './dto/create-program.dto';
 import { CreateBulkProgramsDto } from './dto/create-bulk-programs.dto';
 import { UpdateProgramDto } from './dto/update-program.dto';
@@ -27,6 +28,20 @@ const FRONTEND_URL =
   process.env.FRONTEND_URL || 'https://staging.laguiadelstreaming.com';
 const REVALIDATE_SECRET = process.env.REVALIDATE_SECRET || 'changeme';
 
+export interface VisibilityBatchSummary extends ProgramVisibilityBatch {
+  /** `partial`: se revirtieron algunos canales pero no todos. */
+  status: 'active' | 'partial' | 'reverted';
+  channels: {
+    /** null: items migrados cuyo programa ya no existía. */
+    channel_id: number | null;
+    /** Programas que cambió la operación en ese canal (0 = el canal no tenía nada que cambiar). */
+    program_count: number;
+    reverted_count: number;
+    /** Cuándo quedó revertido el canal entero; null si falta alguno. */
+    reverted_at: Date | null;
+  }[];
+}
+
 @Injectable()
 export class ProgramsService {
   private notifyUtil: NotifyAndRevalidateUtil;
@@ -42,6 +57,8 @@ export class ProgramsService {
     private schedulesRepository: Repository<Schedule>,
     @InjectRepository(ProgramVisibilityBatch)
     private visibilityBatchRepository: Repository<ProgramVisibilityBatch>,
+    @InjectRepository(ProgramVisibilityBatchItem)
+    private visibilityBatchItemRepository: Repository<ProgramVisibilityBatchItem>,
     private redisService: RedisService,
     private weeklyOverridesService: WeeklyOverridesService,
     @Inject(forwardRef(() => SchedulesService))
@@ -309,7 +326,8 @@ export class ProgramsService {
     ];
     const toUpdate = await this.programsRepository.find({
       where: scope.map((s) => ({ ...s, is_visible: Not(dto.is_visible) })),
-      select: ['id'],
+      relations: { channel: true },
+      select: { id: true, channel: { id: true } },
     });
     const ids = toUpdate.map((p) => p.id);
 
@@ -324,7 +342,7 @@ export class ProgramsService {
           { id: In(ids) },
           { is_visible: dto.is_visible },
         );
-        return em.save(
+        const saved = await em.save(
           em.create(ProgramVisibilityBatch, {
             is_visible: dto.is_visible,
             channel_ids: channelIds,
@@ -332,6 +350,15 @@ export class ProgramsService {
             created_by: userId ?? null,
           }),
         );
+        await em.insert(
+          ProgramVisibilityBatchItem,
+          toUpdate.map((p) => ({
+            batch_id: saved.id,
+            program_id: p.id,
+            channel_id: p.channel?.id ?? null,
+          })),
+        );
+        return saved;
       },
     );
 
@@ -340,22 +367,79 @@ export class ProgramsService {
     return { batch_id: batch.id, updated: ids.length, program_ids: ids };
   }
 
-  /** Últimas operaciones en bloque, la más nueva primero. */
-  findVisibilityBatches(limit = 20): Promise<ProgramVisibilityBatch[]> {
-    return this.visibilityBatchRepository.find({
+  /**
+   * Últimas operaciones en bloque, la más nueva primero, con el desglose por canal que usa el
+   * backoffice para revertir canal por canal.
+   */
+  async findVisibilityBatches(limit = 20): Promise<VisibilityBatchSummary[]> {
+    const batches = await this.visibilityBatchRepository.find({
       order: { created_at: 'DESC', id: 'DESC' },
       take: limit,
+    });
+    if (batches.length === 0) return [];
+
+    const items = await this.visibilityBatchItemRepository.find({
+      where: { batch_id: In(batches.map((b) => b.id)) },
+    });
+    const itemsByBatch = new Map<number, ProgramVisibilityBatchItem[]>();
+    for (const item of items) {
+      const list = itemsByBatch.get(item.batch_id) ?? [];
+      list.push(item);
+      itemsByBatch.set(item.batch_id, list);
+    }
+
+    return batches.map((batch) => {
+      const batchItems = itemsByBatch.get(batch.id) ?? [];
+      // Primero los canales pedidos, en su orden (aunque no hayan cambiado nada), después los
+      // que aparecen solo por program_ids.
+      const channelOrder: (number | null)[] = [...batch.channel_ids];
+      for (const item of batchItems) {
+        if (!channelOrder.includes(item.channel_id)) {
+          channelOrder.push(item.channel_id);
+        }
+      }
+      const channels = channelOrder.map((channelId) => {
+        const forChannel = batchItems.filter((i) => i.channel_id === channelId);
+        const reverted = forChannel.filter((i) => i.reverted_at);
+        const fullyReverted =
+          forChannel.length > 0 && reverted.length === forChannel.length;
+        return {
+          channel_id: channelId,
+          program_count: forChannel.length,
+          reverted_count: reverted.length,
+          reverted_at: fullyReverted
+            ? new Date(
+                Math.max(...reverted.map((i) => i.reverted_at!.getTime())),
+              )
+            : null,
+        };
+      });
+      const anyReverted = batchItems.some((i) => i.reverted_at);
+      const status: VisibilityBatchSummary['status'] = batch.reverted_at
+        ? 'reverted'
+        : anyReverted
+          ? 'partial'
+          : 'active';
+      return { ...batch, status, channels };
     });
   }
 
   /**
-   * Deshace una operación en bloque: aplica el valor contrario a sus programas. Solo toca los
-   * que siguen como los dejó la operación; si alguno se cambió a mano después, se respeta.
+   * Deshace una operación en bloque, entera o solo para algunos canales: aplica el valor
+   * contrario a sus programas pendientes. Solo toca los que siguen como los dejó la operación;
+   * si alguno se cambió a mano después, se respeta. La operación queda revertida del todo
+   * cuando no le queda ningún programa pendiente.
    */
   async revertVisibilityBatch(
     batchId: number,
+    channelIds?: number[],
     userId?: number,
-  ): Promise<{ batch_id: number; updated: number; program_ids: number[] }> {
+  ): Promise<{
+    batch_id: number;
+    updated: number;
+    program_ids: number[];
+    fully_reverted: boolean;
+  }> {
     const batch = await this.visibilityBatchRepository.findOne({
       where: { id: batchId },
     });
@@ -368,35 +452,81 @@ export class ProgramsService {
       );
     }
 
+    const byChannel = channelIds && channelIds.length > 0;
+    const scopedItems = await this.visibilityBatchItemRepository.find({
+      where: {
+        batch_id: batch.id,
+        ...(byChannel ? { channel_id: In(channelIds) } : {}),
+      },
+    });
+
+    if (byChannel) {
+      const present = new Set(scopedItems.map((i) => i.channel_id));
+      const missing = channelIds.filter((id) => !present.has(id));
+      if (missing.length > 0) {
+        throw new BadRequestException(
+          `Visibility batch ${batchId} did not change programs of channels: ${missing.join(', ')}`,
+        );
+      }
+    }
+
+    const pending = scopedItems.filter((i) => !i.reverted_at);
+    if (byChannel && pending.length === 0) {
+      throw new ConflictException(
+        `Visibility batch ${batchId} was already reverted for those channels`,
+      );
+    }
+
     const restoredValue = !batch.is_visible;
-    const toRevert = batch.program_ids.length
+    const pendingProgramIds = pending.map((i) => i.program_id);
+    const toRevert = pendingProgramIds.length
       ? await this.programsRepository.find({
-          where: { id: In(batch.program_ids), is_visible: batch.is_visible },
+          where: { id: In(pendingProgramIds), is_visible: batch.is_visible },
           select: ['id'],
         })
       : [];
     const ids = toRevert.map((p) => p.id);
 
-    await this.programsRepository.manager.transaction(async (em) => {
-      if (ids.length > 0) {
+    const fullyReverted = await this.programsRepository.manager.transaction(
+      async (em) => {
+        const now = new Date();
+        if (ids.length > 0) {
+          await em.update(
+            Program,
+            { id: In(ids) },
+            { is_visible: restoredValue },
+          );
+        }
+        if (pending.length > 0) {
+          await em.update(
+            ProgramVisibilityBatchItem,
+            { id: In(pending.map((i) => i.id)) },
+            { reverted_at: now, reverted_by: userId ?? null },
+          );
+        }
+        const remaining = await em.count(ProgramVisibilityBatchItem, {
+          where: { batch_id: batch.id, reverted_at: IsNull() },
+        });
+        if (remaining > 0) return false;
         await em.update(
-          Program,
-          { id: In(ids) },
-          { is_visible: restoredValue },
+          ProgramVisibilityBatch,
+          { id: batch.id },
+          { reverted_at: now, reverted_by: userId ?? null },
         );
-      }
-      await em.update(
-        ProgramVisibilityBatch,
-        { id: batch.id },
-        { reverted_at: new Date(), reverted_by: userId ?? null },
-      );
-    });
+        return true;
+      },
+    );
 
     if (ids.length > 0) {
       await this.afterVisibilityChange(ids, restoredValue);
     }
 
-    return { batch_id: batch.id, updated: ids.length, program_ids: ids };
+    return {
+      batch_id: batch.id,
+      updated: ids.length,
+      program_ids: ids,
+      fully_reverted: fullyReverted,
+    };
   }
 
   /** Mismo tratamiento de cache/front que `update`, para muchos programas a la vez. */
