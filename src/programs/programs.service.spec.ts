@@ -17,6 +17,7 @@ import { SchedulesService } from '../schedules/schedules.service';
 import { WeeklyOverridesService } from '../schedules/weekly-overrides.service';
 import { NotifyAndRevalidateUtil } from '../utils/notify-and-revalidate.util';
 import { ProgramVisibilityBatch } from './program-visibility-batch.entity';
+import { ProgramVisibilityBatchItem } from './program-visibility-batch-item.entity';
 
 describe('ProgramsService', () => {
   let service: ProgramsService;
@@ -169,6 +170,10 @@ describe('ProgramsService', () => {
         {
           provide: getRepositoryToken(ProgramVisibilityBatch),
           useValue: { find: jest.fn(), findOne: jest.fn() },
+        },
+        {
+          provide: getRepositoryToken(ProgramVisibilityBatchItem),
+          useValue: { find: jest.fn() },
         },
         {
           provide: RedisService,
@@ -489,17 +494,34 @@ describe('ProgramsService', () => {
     let redis: RedisService;
     let schedules: SchedulesService;
     let notifySpy: jest.SpyInstance;
-    let em: { update: jest.Mock; create: jest.Mock; save: jest.Mock };
+    let em: {
+      update: jest.Mock;
+      create: jest.Mock;
+      save: jest.Mock;
+      insert: jest.Mock;
+      count: jest.Mock;
+    };
     let batchRepo: { find: jest.Mock; findOne: jest.Mock };
+    let itemRepo: { find: jest.Mock };
+
+    const item = (
+      id: number,
+      program_id: number,
+      channel_id: number | null,
+      reverted_at: Date | null = null,
+    ) => ({ id, batch_id: 5, program_id, channel_id, reverted_at });
 
     beforeEach(() => {
       redis = service['redisService'];
       schedules = service['schedulesService'];
       batchRepo = service['visibilityBatchRepository'] as any;
+      itemRepo = service['visibilityBatchItemRepository'] as any;
       em = {
         update: jest.fn().mockResolvedValue({ affected: 1 }),
         create: jest.fn((_entity, data) => data),
         save: jest.fn((data) => Promise.resolve({ id: 5, ...data })),
+        insert: jest.fn().mockResolvedValue({}),
+        count: jest.fn().mockResolvedValue(0),
       };
       (programRepository as any).manager = {
         transaction: jest.fn((cb) => cb(em)),
@@ -513,10 +535,10 @@ describe('ProgramsService', () => {
     });
 
     describe('bulkUpdateVisibility', () => {
-      it('hides only the visible programs of the channels and records a batch', async () => {
+      it('hides only the visible programs and records a batch with one item per program and its channel', async () => {
         (programRepository.find as jest.Mock).mockResolvedValue([
-          { id: 10 },
-          { id: 11 },
+          { id: 10, channel: { id: 1 } },
+          { id: 11, channel: { id: 2 } },
         ]);
 
         const result = await service.bulkUpdateVisibility(
@@ -526,7 +548,8 @@ describe('ProgramsService', () => {
 
         expect(programRepository.find).toHaveBeenCalledWith({
           where: [{ channel: { id: In([1, 2]) }, is_visible: Not(false) }],
-          select: ['id'],
+          relations: { channel: true },
+          select: { id: true, channel: { id: true } },
         });
         expect(em.update).toHaveBeenCalledWith(
           Program,
@@ -539,6 +562,10 @@ describe('ProgramsService', () => {
           program_ids: [10, 11],
           created_by: 42,
         });
+        expect(em.insert).toHaveBeenCalledWith(ProgramVisibilityBatchItem, [
+          { batch_id: 5, program_id: 10, channel_id: 1 },
+          { batch_id: 5, program_id: 11, channel_id: 2 },
+        ]);
         expect(result).toEqual({
           batch_id: 5,
           updated: 2,
@@ -547,7 +574,9 @@ describe('ProgramsService', () => {
       });
 
       it('invalidates caches, warms and notifies after updating', async () => {
-        (programRepository.find as jest.Mock).mockResolvedValue([{ id: 10 }]);
+        (programRepository.find as jest.Mock).mockResolvedValue([
+          { id: 10, channel: { id: 1 } },
+        ]);
 
         await service.bulkUpdateVisibility({
           is_visible: false,
@@ -569,7 +598,9 @@ describe('ProgramsService', () => {
       });
 
       it('accepts program_ids without looking at channels', async () => {
-        (programRepository.find as jest.Mock).mockResolvedValue([{ id: 10 }]);
+        (programRepository.find as jest.Mock).mockResolvedValue([
+          { id: 10, channel: { id: 1 } },
+        ]);
 
         await service.bulkUpdateVisibility({
           is_visible: true,
@@ -577,14 +608,17 @@ describe('ProgramsService', () => {
         });
 
         expect(channelRepository.find).not.toHaveBeenCalled();
-        expect(programRepository.find).toHaveBeenCalledWith({
-          where: [{ id: In([10]), is_visible: Not(true) }],
-          select: ['id'],
-        });
+        expect(programRepository.find).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: [{ id: In([10]), is_visible: Not(true) }],
+          }),
+        );
       });
 
       it('does not propagate to linked programs', async () => {
-        (programRepository.find as jest.Mock).mockResolvedValue([{ id: 10 }]);
+        (programRepository.find as jest.Mock).mockResolvedValue([
+          { id: 10, channel: { id: 1 } },
+        ]);
 
         await service.bulkUpdateVisibility({
           is_visible: false,
@@ -606,6 +640,7 @@ describe('ProgramsService', () => {
         expect(result).toEqual({ batch_id: null, updated: 0, program_ids: [] });
         expect(em.update).not.toHaveBeenCalled();
         expect(em.save).not.toHaveBeenCalled();
+        expect(em.insert).not.toHaveBeenCalled();
         expect(redis.del).not.toHaveBeenCalled();
         expect(notifySpy).not.toHaveBeenCalled();
       });
@@ -627,25 +662,123 @@ describe('ProgramsService', () => {
       });
     });
 
+    describe('findVisibilityBatches', () => {
+      it('summarizes each batch per channel, keeping requested channels that changed nothing', async () => {
+        const t1 = new Date('2026-12-21T14:00:00Z');
+        const t2 = new Date('2026-12-21T15:00:00Z');
+        batchRepo.find.mockResolvedValue([
+          {
+            id: 5,
+            is_visible: false,
+            channel_ids: [1, 2, 3],
+            program_ids: [10, 11, 20],
+            reverted_at: null,
+          },
+        ]);
+        itemRepo.find.mockResolvedValue([
+          item(1, 10, 1, t1),
+          item(2, 11, 1, t2),
+          item(3, 20, 2),
+        ]);
+
+        const [summary] = await service.findVisibilityBatches();
+
+        expect(itemRepo.find).toHaveBeenCalledWith({
+          where: { batch_id: In([5]) },
+        });
+        expect(summary.status).toBe('partial');
+        expect(summary.channels).toEqual([
+          {
+            channel_id: 1,
+            program_count: 2,
+            reverted_count: 2,
+            reverted_at: t2,
+          },
+          {
+            channel_id: 2,
+            program_count: 1,
+            reverted_count: 0,
+            reverted_at: null,
+          },
+          {
+            channel_id: 3,
+            program_count: 0,
+            reverted_count: 0,
+            reverted_at: null,
+          },
+        ]);
+      });
+
+      it('marks batches as active or reverted and lists channels only known by items', async () => {
+        batchRepo.find.mockResolvedValue([
+          {
+            id: 5,
+            is_visible: false,
+            channel_ids: [],
+            program_ids: [10],
+            reverted_at: null,
+          },
+          {
+            id: 6,
+            is_visible: false,
+            channel_ids: [1],
+            program_ids: [11],
+            reverted_at: new Date(),
+          },
+        ]);
+        itemRepo.find.mockResolvedValue([
+          item(1, 10, null),
+          { ...item(2, 11, 1, new Date()), batch_id: 6 },
+        ]);
+
+        const [active, reverted] = await service.findVisibilityBatches();
+
+        expect(active.status).toBe('active');
+        expect(active.channels).toEqual([
+          {
+            channel_id: null,
+            program_count: 1,
+            reverted_count: 0,
+            reverted_at: null,
+          },
+        ]);
+        expect(reverted.status).toBe('reverted');
+      });
+
+      it('does not query items when there are no batches', async () => {
+        batchRepo.find.mockResolvedValue([]);
+
+        expect(await service.findVisibilityBatches()).toEqual([]);
+        expect(itemRepo.find).not.toHaveBeenCalled();
+      });
+    });
+
     describe('revertVisibilityBatch', () => {
       const hideBatch = {
         id: 5,
         is_visible: false,
-        channel_ids: [1],
-        program_ids: [10, 11, 12],
+        channel_ids: [1, 2],
+        program_ids: [10, 11, 12, 20],
         reverted_at: null,
       };
 
-      it('re-shows only the programs still hidden and marks the batch reverted', async () => {
+      it('reverts everything pending, skipping programs re-shown by hand, and marks the batch reverted', async () => {
         batchRepo.findOne.mockResolvedValue(hideBatch);
+        itemRepo.find.mockResolvedValue([
+          item(1, 10, 1),
+          item(2, 11, 1),
+          item(3, 12, 1),
+          item(4, 20, 2, new Date()), // ya revertido por canal antes
+        ]);
         // 12 was shown again by hand in the meantime: it is not touched
         (programRepository.find as jest.Mock).mockResolvedValue([
           { id: 10 },
           { id: 11 },
         ]);
 
-        const result = await service.revertVisibilityBatch(5, 42);
+        const result = await service.revertVisibilityBatch(5, undefined, 42);
 
+        expect(itemRepo.find).toHaveBeenCalledWith({ where: { batch_id: 5 } });
         expect(programRepository.find).toHaveBeenCalledWith({
           where: { id: In([10, 11, 12]), is_visible: false },
           select: ['id'],
@@ -654,6 +787,11 @@ describe('ProgramsService', () => {
           Program,
           { id: In([10, 11]) },
           { is_visible: true },
+        );
+        expect(em.update).toHaveBeenCalledWith(
+          ProgramVisibilityBatchItem,
+          { id: In([1, 2, 3]) },
+          { reverted_at: expect.any(Date), reverted_by: 42 },
         );
         expect(em.update).toHaveBeenCalledWith(
           ProgramVisibilityBatch,
@@ -670,16 +808,86 @@ describe('ProgramsService', () => {
           batch_id: 5,
           updated: 2,
           program_ids: [10, 11],
+          fully_reverted: true,
         });
+      });
+
+      it('reverts only the requested channel and leaves the batch active while others are pending', async () => {
+        batchRepo.findOne.mockResolvedValue(hideBatch);
+        itemRepo.find.mockResolvedValue([item(1, 10, 1), item(2, 11, 1)]);
+        (programRepository.find as jest.Mock).mockResolvedValue([
+          { id: 10 },
+          { id: 11 },
+        ]);
+        em.count.mockResolvedValue(1); // queda el canal 2
+
+        const result = await service.revertVisibilityBatch(5, [1], 42);
+
+        expect(itemRepo.find).toHaveBeenCalledWith({
+          where: { batch_id: 5, channel_id: In([1]) },
+        });
+        expect(em.update).toHaveBeenCalledWith(
+          ProgramVisibilityBatchItem,
+          { id: In([1, 2]) },
+          expect.anything(),
+        );
+        expect(em.update).not.toHaveBeenCalledWith(
+          ProgramVisibilityBatch,
+          expect.anything(),
+          expect.anything(),
+        );
+        expect(result.fully_reverted).toBe(false);
+        expect(result.program_ids).toEqual([10, 11]);
+      });
+
+      it('marks the batch reverted when the last pending channel is reverted', async () => {
+        batchRepo.findOne.mockResolvedValue(hideBatch);
+        itemRepo.find.mockResolvedValue([item(4, 20, 2)]);
+        (programRepository.find as jest.Mock).mockResolvedValue([{ id: 20 }]);
+        em.count.mockResolvedValue(0);
+
+        const result = await service.revertVisibilityBatch(5, [2]);
+
+        expect(em.update).toHaveBeenCalledWith(
+          ProgramVisibilityBatch,
+          { id: 5 },
+          expect.anything(),
+        );
+        expect(result.fully_reverted).toBe(true);
+      });
+
+      it('throws BadRequestException for a channel the batch did not change', async () => {
+        batchRepo.findOne.mockResolvedValue(hideBatch);
+        itemRepo.find.mockResolvedValue([item(1, 10, 1)]);
+
+        await expect(service.revertVisibilityBatch(5, [1, 3])).rejects.toThrow(
+          BadRequestException,
+        );
+        expect(em.update).not.toHaveBeenCalled();
+      });
+
+      it('throws ConflictException if those channels were already reverted', async () => {
+        batchRepo.findOne.mockResolvedValue(hideBatch);
+        itemRepo.find.mockResolvedValue([item(1, 10, 1, new Date())]);
+
+        await expect(service.revertVisibilityBatch(5, [1])).rejects.toThrow(
+          ConflictException,
+        );
+        expect(em.update).not.toHaveBeenCalled();
       });
 
       it('still marks the batch reverted when nothing is left to change', async () => {
         batchRepo.findOne.mockResolvedValue(hideBatch);
+        itemRepo.find.mockResolvedValue([item(1, 10, 1)]);
         (programRepository.find as jest.Mock).mockResolvedValue([]);
 
         const result = await service.revertVisibilityBatch(5);
 
-        expect(em.update).toHaveBeenCalledTimes(1);
+        expect(em.update).not.toHaveBeenCalledWith(
+          Program,
+          expect.anything(),
+          expect.anything(),
+        );
         expect(em.update).toHaveBeenCalledWith(
           ProgramVisibilityBatch,
           { id: 5 },
