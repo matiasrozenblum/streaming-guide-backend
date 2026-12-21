@@ -50,7 +50,10 @@ export interface RecapFunnel {
   retention_days: number;
   /** Nested: each step is a subset of the one before it. */
   steps: RecapFunnelStep[];
-  /** Web page views of /mi-resumen, split by whether there was a session. */
+  /**
+   * Opens of Mi resumen — web page views of /mi-resumen and the app's screen of
+   * the same name — split by whether there was a session.
+   */
   visits: { signed_in: number; anonymous: number; events: number };
   signed_out: {
     viewed: number;
@@ -139,8 +142,12 @@ export class AnalyticsRecapFunnelService {
             COUNT(DISTINCT e.user_id) AS signed_in,
             COUNT(DISTINCT e.device_id) FILTER (WHERE e.user_id IS NULL) AS anonymous
           ${scoped}
-            AND e.event_name = '$pageview'
-            AND e.properties->>'page_path' LIKE '/mi-resumen%'`),
+            AND (
+              (e.event_name = '$pageview'
+                AND e.properties->>'page_path' LIKE '/mi-resumen%')
+              OR (e.event_name = '$screen'
+                AND e.properties->>'screen_name' = 'Mi resumen')
+            )`),
       query(`
           SELECT e.event_name, COUNT(*) AS events, COUNT(DISTINCT ${actor}) AS people
           ${scoped}
