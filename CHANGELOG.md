@@ -45,6 +45,19 @@ y este proyecto utiliza [SemVer](https://semver.org/lang/es/).
 
 ---
 
+## [1.50.0] - 2026-12-21
+
+### Added
+
+- **Revertir una operación de visibilidad por canal**: `POST /programs/visibility/batches/:id/revert` acepta `{ channel_ids }` para deshacer solo esos canales; sin body revierte todo lo pendiente, como antes. Cada programa que cambia una operación queda en la tabla nueva `program_visibility_batch_item` con el canal al que pertenecía, y cada uno sabe si ya se revirtió. La operación queda revertida del todo recién cuando no le queda ningún canal pendiente. `400` si se pide un canal en el que la operación no cambió nada, `409` si ya estaba revertido.
+- **`GET /programs/visibility/batches` suma el desglose por canal** (`channels: [{ channel_id, program_count, reverted_count, reverted_at }]`) y un `status` (`active`, `partial` o `reverted`). Los campos que ya existían no cambian.
+
+### Changed
+
+- **Las operaciones creadas con 1.49.0 se migran a items** usando el canal actual de cada programa, así también se pueden revertir por canal. Un programa borrado desde entonces queda sin canal y se revierte solo con "revertir todo".
+
+---
+
 ## [1.49.0] - 2026-12-21
 
 ### Added
