@@ -19,6 +19,7 @@ import {
   DEFAULT_METRIC,
   DEFAULT_STREAMER_METRIC,
 } from './analytics-admin.service';
+import { AnalyticsRecapFunnelService } from './analytics-recap-funnel.service';
 import { AnalyticsRollupService } from '../rollup/analytics-rollup.service';
 import { RecapNotificationService } from '../notify/recap-notification.service';
 import {
@@ -39,6 +40,7 @@ export class AnalyticsAdminController {
     private readonly adminService: AnalyticsAdminService,
     private readonly rollupService: AnalyticsRollupService,
     private readonly recapNotificationService: RecapNotificationService,
+    private readonly recapFunnelService: AnalyticsRecapFunnelService,
   ) {}
 
   @Get('overview')
@@ -108,6 +110,21 @@ export class AnalyticsAdminController {
       query.to,
       query.metric ?? DEFAULT_METRIC,
       query.granularity ?? Granularity.DAY,
+    );
+  }
+
+  /**
+   * How far people get in Mi resumen: opened it, had one, interacted, tried to
+   * share, shared. Read from raw events, so it only reaches as far back as the
+   * raw retention window.
+   */
+  @Get('recap-funnel')
+  @ApiOperation({ summary: 'Embudo de actividad de Mi resumen' })
+  async getRecapFunnel(@Query() query: DateRangeDto) {
+    return this.recapFunnelService.getFunnel(
+      query.from,
+      query.to,
+      query.platform,
     );
   }
 
