@@ -1,16 +1,18 @@
 import {
+  BadRequestException,
   Injectable,
   NotFoundException,
   Inject,
   forwardRef,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { In, Not, Repository } from 'typeorm';
 import { randomUUID } from 'crypto';
 import { Program } from './programs.entity';
 import { CreateProgramDto } from './dto/create-program.dto';
 import { CreateBulkProgramsDto } from './dto/create-bulk-programs.dto';
 import { UpdateProgramDto } from './dto/update-program.dto';
+import { BulkUpdateProgramVisibilityDto } from './dto/bulk-update-program-visibility.dto';
 import { Panelist } from '../panelists/panelists.entity';
 import { Channel } from '../channels/channels.entity';
 import { Schedule } from '../schedules/schedules.entity';
@@ -256,6 +258,78 @@ export class ProgramsService {
     };
     await this.redisService.set(cacheKey, result, 300);
     return result;
+  }
+
+  /**
+   * Cambia `is_visible` en bloque. A diferencia de `update`, NO propaga a los programas
+   * vinculados por `link_group_id`: el alcance es exactamente lo pedido, para que ocultar un
+   * canal no vacíe otro que comparte programas.
+   *
+   * Devuelve solo los IDs que efectivamente cambiaron (los que ya tenían el valor pedido no se
+   * tocan), que es la lista a usar para revertir la operación.
+   */
+  async bulkUpdateVisibility(
+    dto: BulkUpdateProgramVisibilityDto,
+  ): Promise<{ updated: number; program_ids: number[] }> {
+    const channelIds = dto.channel_ids ?? [];
+    const programIds = dto.program_ids ?? [];
+
+    if (channelIds.length === 0 && programIds.length === 0) {
+      throw new BadRequestException(
+        'Hay que indicar channel_ids o program_ids',
+      );
+    }
+
+    if (channelIds.length > 0) {
+      const found = await this.channelsRepository.find({
+        where: { id: In(channelIds) },
+        select: ['id'],
+      });
+      const foundIds = new Set(found.map((c) => c.id));
+      const missing = channelIds.filter((id) => !foundIds.has(id));
+      if (missing.length > 0) {
+        throw new NotFoundException(
+          `Channels not found: ${missing.join(', ')}`,
+        );
+      }
+    }
+
+    const scope = [
+      ...(channelIds.length > 0 ? [{ channel: { id: In(channelIds) } }] : []),
+      ...(programIds.length > 0 ? [{ id: In(programIds) }] : []),
+    ];
+    const toUpdate = await this.programsRepository.find({
+      where: scope.map((s) => ({ ...s, is_visible: Not(dto.is_visible) })),
+      select: ['id'],
+    });
+    const ids = toUpdate.map((p) => p.id);
+
+    if (ids.length === 0) {
+      return { updated: 0, program_ids: [] };
+    }
+
+    await this.programsRepository.update(
+      { id: In(ids) },
+      { is_visible: dto.is_visible },
+    );
+
+    await this.redisService.del([
+      'schedules:week:complete',
+      'programs:all',
+      ...ids.map((id) => `programs:${id}`),
+    ]);
+
+    this.schedulesService.debouncedWarmSchedulesCache();
+
+    await this.notifyUtil.notifyAndRevalidate({
+      eventType: 'programs_visibility_updated',
+      entity: 'program',
+      entityId: 'bulk',
+      payload: { is_visible: dto.is_visible, program_ids: ids },
+      revalidatePaths: ['/', ...ids.map((id) => `/programs/${id}`)],
+    });
+
+    return { updated: ids.length, program_ids: ids };
   }
 
   async update(id: number, updateProgramDto: UpdateProgramDto): Promise<any> {

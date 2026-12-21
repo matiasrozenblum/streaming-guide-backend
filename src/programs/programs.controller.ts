@@ -23,6 +23,9 @@ import {
   ApiBearerAuth,
 } from '@nestjs/swagger';
 import { UpdateProgramDto } from './dto/update-program.dto';
+import { BulkUpdateProgramVisibilityDto } from './dto/bulk-update-program-visibility.dto';
+import { RolesGuard } from '../auth/guards/roles.guard';
+import { Roles } from '../auth/roles.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { Panelist } from '../panelists/panelists.entity';
 import { SubscriptionService } from '../users/subscription.service';
@@ -190,6 +193,23 @@ export class ProgramsController {
   })
   create(@Body() createProgramDto: CreateProgramDto): Promise<Program> {
     return this.programsService.create(createProgramDto);
+  }
+
+  // Declarado antes de PATCH :id para que 'visibility' no se tome como un id.
+  @Patch('visibility')
+  @UseGuards(RolesGuard)
+  @Roles('admin')
+  @ApiOperation({
+    summary: 'Show/hide many programs at once (by channel or by program id)',
+    description:
+      'Admin only. Does not propagate to linked programs. Returns the IDs that actually changed, to be used to revert the operation.',
+  })
+  @ApiResponse({ status: 200, description: '{ updated, program_ids }' })
+  @ApiResponse({ status: 404, description: 'Some channel was not found.' })
+  bulkUpdateVisibility(
+    @Body() dto: BulkUpdateProgramVisibilityDto,
+  ): Promise<{ updated: number; program_ids: number[] }> {
+    return this.programsService.bulkUpdateVisibility(dto);
   }
 
   @Patch(':id')

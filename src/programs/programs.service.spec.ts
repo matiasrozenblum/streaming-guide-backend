@@ -3,8 +3,8 @@ import { ProgramsService } from './programs.service';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Program } from './programs.entity';
 import { Panelist } from '../panelists/panelists.entity';
-import { Repository } from 'typeorm';
-import { NotFoundException } from '@nestjs/common';
+import { In, Not, Repository } from 'typeorm';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { CreateProgramDto } from './dto/create-program.dto';
 import { Channel } from '../channels/channels.entity';
 import { Schedule } from '../schedules/schedules.entity';
@@ -474,6 +474,125 @@ describe('ProgramsService', () => {
 
       expect(programRepository.find).not.toHaveBeenCalled();
       expect(programRepository.save).toHaveBeenCalledTimes(1);
+    });
+  });
+  describe('bulkUpdateVisibility', () => {
+    let redis: RedisService;
+    let schedules: SchedulesService;
+    let notifySpy: jest.SpyInstance;
+
+    beforeEach(() => {
+      redis = service['redisService'];
+      schedules = service['schedulesService'];
+      programRepository.update = jest.fn().mockResolvedValue({ affected: 2 });
+      channelRepository.find = jest
+        .fn()
+        .mockResolvedValue([{ id: 1 }, { id: 2 }]);
+      notifySpy = jest
+        .spyOn(service['notifyUtil'], 'notifyAndRevalidate')
+        .mockResolvedValue(undefined as any);
+    });
+
+    it('hides only the programs of the given channels that were visible', async () => {
+      (programRepository.find as jest.Mock).mockResolvedValue([
+        { id: 10 },
+        { id: 11 },
+      ]);
+
+      const result = await service.bulkUpdateVisibility({
+        is_visible: false,
+        channel_ids: [1, 2],
+      });
+
+      expect(programRepository.find).toHaveBeenCalledWith({
+        where: [{ channel: { id: In([1, 2]) }, is_visible: Not(false) }],
+        select: ['id'],
+      });
+      expect(programRepository.update).toHaveBeenCalledWith(
+        { id: In([10, 11]) },
+        { is_visible: false },
+      );
+      expect(result).toEqual({ updated: 2, program_ids: [10, 11] });
+    });
+
+    it('invalidates caches, warms and notifies after updating', async () => {
+      (programRepository.find as jest.Mock).mockResolvedValue([{ id: 10 }]);
+
+      await service.bulkUpdateVisibility({
+        is_visible: false,
+        channel_ids: [1],
+      });
+
+      expect(redis.del).toHaveBeenCalledWith([
+        'schedules:week:complete',
+        'programs:all',
+        'programs:10',
+      ]);
+      expect(schedules.debouncedWarmSchedulesCache).toHaveBeenCalled();
+      expect(notifySpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          eventType: 'programs_visibility_updated',
+          revalidatePaths: ['/', '/programs/10'],
+        }),
+      );
+    });
+
+    it('restores by program_ids without looking at channels', async () => {
+      (programRepository.find as jest.Mock).mockResolvedValue([{ id: 10 }]);
+
+      const result = await service.bulkUpdateVisibility({
+        is_visible: true,
+        program_ids: [10],
+      });
+
+      expect(channelRepository.find).not.toHaveBeenCalled();
+      expect(programRepository.find).toHaveBeenCalledWith({
+        where: [{ id: In([10]), is_visible: Not(true) }],
+        select: ['id'],
+      });
+      expect(result).toEqual({ updated: 1, program_ids: [10] });
+    });
+
+    it('does not propagate to linked programs', async () => {
+      (programRepository.find as jest.Mock).mockResolvedValue([{ id: 10 }]);
+
+      await service.bulkUpdateVisibility({
+        is_visible: false,
+        channel_ids: [1],
+      });
+
+      expect(programRepository.find).toHaveBeenCalledTimes(1);
+      expect(programRepository.save).not.toHaveBeenCalled();
+    });
+
+    it('is a no-op when nothing needs to change', async () => {
+      (programRepository.find as jest.Mock).mockResolvedValue([]);
+
+      const result = await service.bulkUpdateVisibility({
+        is_visible: false,
+        channel_ids: [1],
+      });
+
+      expect(result).toEqual({ updated: 0, program_ids: [] });
+      expect(programRepository.update).not.toHaveBeenCalled();
+      expect(redis.del).not.toHaveBeenCalled();
+      expect(notifySpy).not.toHaveBeenCalled();
+    });
+
+    it('throws NotFoundException if a channel does not exist', async () => {
+      await expect(
+        service.bulkUpdateVisibility({
+          is_visible: false,
+          channel_ids: [1, 2, 99],
+        }),
+      ).rejects.toThrow(NotFoundException);
+      expect(programRepository.update).not.toHaveBeenCalled();
+    });
+
+    it('throws BadRequestException without channel_ids nor program_ids', async () => {
+      await expect(
+        service.bulkUpdateVisibility({ is_visible: false }),
+      ).rejects.toThrow(BadRequestException);
     });
   });
 });
