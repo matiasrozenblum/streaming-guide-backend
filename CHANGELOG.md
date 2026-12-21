@@ -45,6 +45,15 @@ y este proyecto utiliza [SemVer](https://semver.org/lang/es/).
 
 ---
 
+## [1.49.0] - 2026-12-21
+
+### Added
+
+- **Ocultar y mostrar programas en bloque**, en `PATCH /programs/visibility` (solo admin): `{ is_visible, channel_ids?, program_ids? }`. Pensado para vaciar la grilla de algunos canales en las fiestas sin desactivar el canal, que sigue apareciendo pero sin programas, y sin entrar programa por programa. Solo toca los programas que cambian y, a diferencia de `PATCH /programs/:id`, no propaga a los vinculados por `link_group_id`: ocultar un canal no vacía otro que comparte programas.
+- **Revertir una operación en bloque**: cada una queda registrada en la tabla nueva `program_visibility_batch` con los IDs que efectivamente cambiaron. `GET /programs/visibility/batches` lista las últimas 20 y `POST /programs/visibility/batches/:id/revert` las deshace. Revertir no reactiva programas que ya estaban ocultos antes, respeta los que se cambiaron a mano después y no se puede hacer dos veces (`409`).
+
+---
+
 ## [1.48.0] - 2026-11-13
 
 ### Added
